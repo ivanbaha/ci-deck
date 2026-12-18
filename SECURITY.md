@@ -47,15 +47,16 @@ These are documented design choices, not oversights — see the Security section
   and encrypting with a key the app can derive on its own is obfuscation, not protection.
   The UI says so, and the data directory is `0700`.
 - **A token you gave it is a token it will use.** CI Deck acts on GitLab as you, by design.
-- **OS package findings the image cannot reach.** The container image upgrades its Alpine
-  packages at build time and then removes the package manager, which takes OpenSSL with it
-  — Bun brings its own TLS, so nothing CI Deck runs ever used it. A scan of a freshly built
-  image shows nothing Alpine has patched. Alpine does still list
-  [CVE-2025-60876](https://security.alpinelinux.org/vuln/CVE-2025-60876) as unfixed on
-  every branch — request splitting through BusyBox's `wget` applet — and a scanner may
-  report it. Nothing in the image runs `wget`: the health check is `bun -e` and `fetch`,
-  and the only subprocesses CI Deck ever starts are the macOS and Windows credential
-  stores. Please do report an OS package finding that something in CI Deck actually calls.
+- **OS package findings the image cannot reach.** The container image has no shell,
+  BusyBox or package manager: it holds Bun, the libraries Bun links, the CA bundle and
+  Alpine's release file, at the versions Alpine ships on the day of the build. A release
+  scans both architectures before pushing, and the published image is scanned every week,
+  so a fix Alpine has shipped means a patch release is due. Alpine builds each architecture
+  separately, though, and one can trail the other by days; a fix it has released but not
+  yet built for one of them may be listed in a `.trivyignore`, with an expiry date so it
+  cannot linger. The only subprocesses CI Deck ever starts are the macOS and Windows
+  credential stores, and neither is in the image. Please do report an OS package finding
+  that something in CI Deck actually calls.
 - **Findings in the development toolchain.** TypeScript's compiler is a native Go binary,
   and a scan of `node_modules` reports the Go standard-library CVEs of the toolchain it was
   built with. It only type-checks this repository's own source, and nothing that is

@@ -14,6 +14,33 @@ function runtimeWithStoredToken() {
     return new Runtime({ watchStore, secrets, layers: { inline: {}, file: {} } });
 }
 
+const ENV_TOKEN = 'glpat-from-the-environment';
+
+function runtimeWithEnvToken(options: { envBaseUrl?: string; savedBaseUrl?: string } = {}) {
+    const watchStore = WatchStore.memory();
+    if (options.savedBaseUrl) watchStore.setActiveBaseUrl(options.savedBaseUrl);
+
+    const inline: Record<string, string> = { GITLAB_PAT: ENV_TOKEN };
+    if (options.envBaseUrl) inline.GITLAB_BASE_URL = options.envBaseUrl;
+
+    const secrets = new Secrets(new PlaintextProvider(), new PlaintextProvider());
+    return new Runtime({ watchStore, secrets, layers: { inline, file: {} } });
+}
+
+/** A GitLab stand-in that records which token reached it. */
+function fakeGitLab() {
+    const seen: (string | null)[] = [];
+    const server = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch(request) {
+            seen.push(request.headers.get('authorization'));
+            return Response.json({ id: 1, username: 'me' });
+        },
+    });
+    return { url: `http://127.0.0.1:${server.port}/`, seen, stop: () => server.stop(true) };
+}
+
 describe('Runtime.configure', () => {
     /**
      * Verifying credentials means sending the token to whatever URL arrives, so a
@@ -74,5 +101,54 @@ describe('Runtime.test', () => {
         });
 
         await expect(runtime.test({ baseUrl: HOST })).rejects.toThrow(/access token is required/);
+    });
+
+    it('lets a stored token be replaced together with its host', async () => {
+        const gitlab = fakeGitLab();
+        try {
+            const runtime = runtimeWithStoredToken();
+
+            await expect(runtime.test({ baseUrl: gitlab.url, token: 'glpat-other-instance' }))
+                .resolves.toMatchObject({ username: 'me' });
+            expect(gitlab.seen).toEqual(['Bearer glpat-other-instance']);
+        } finally {
+            gitlab.stop();
+        }
+    });
+});
+
+// The API cannot replace the environment's token, so re-pointing it would make the next start send it there.
+describe('a token from the environment', () => {
+    it('is not sent to a host a request names', async () => {
+        const runtime = runtimeWithEnvToken({ savedBaseUrl: HOST });
+        const pinned = /environment is only ever sent to https:\/\/gitlab\.example\.com\//;
+
+        await expect(runtime.test({ baseUrl: 'https://attacker.example/' })).rejects.toThrow(pinned);
+        await expect(runtime.configure({ baseUrl: 'https://attacker.example/' })).rejects.toThrow(pinned);
+    });
+
+    it('cannot be re-paired by a request that brings a token of its own', async () => {
+        const runtime = runtimeWithEnvToken({ savedBaseUrl: HOST });
+
+        await expect(runtime.configure({ baseUrl: 'https://attacker.example/', token: 'glpat-attacker' }))
+            .rejects.toThrow(/GITLAB_PAT/);
+    });
+
+    it('leaves a GitLab URL from the environment alone', async () => {
+        const runtime = runtimeWithEnvToken({ envBaseUrl: HOST });
+
+        await expect(runtime.configure({ baseUrl: 'https://attacker.example/' })).rejects.toThrow(/GITLAB_BASE_URL/);
+    });
+
+    it('can still be given its first host', async () => {
+        const gitlab = fakeGitLab();
+        try {
+            const runtime = runtimeWithEnvToken();
+
+            await expect(runtime.test({ baseUrl: gitlab.url })).resolves.toMatchObject({ username: 'me' });
+            expect(gitlab.seen).toEqual([`Bearer ${ENV_TOKEN}`]);
+        } finally {
+            gitlab.stop();
+        }
     });
 });

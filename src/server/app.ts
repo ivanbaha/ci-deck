@@ -1,6 +1,6 @@
 import { EnvError } from '../config/env.ts';
 import { ConfigureError, type Runtime } from '../core/runtime.ts';
-import { describeProject, normalizeRepoInput, RepoResolutionError, resolveNewRepo } from '../core/resolver.ts';
+import { describeProject, RepoResolutionError, resolveNewRepo, resolveRepoById } from '../core/resolver.ts';
 import { repoViewFromRecord } from '../core/state.ts';
 import { describeError, GitLabRequestError, isAuthError } from '../gitlab/errors.ts';
 import { CANCELABLE_JOB_STATUSES } from '../shared/statuses.ts';
@@ -50,6 +50,18 @@ const SECURITY_HEADERS = {
 
 /** Well past any real watch list, and short of a file that would hold the server. */
 export const MAX_IMPORT_REPOS = 500;
+export const MAX_TAGS = 500;
+export const MAX_TAG_NAME = 100;
+
+/** Every body here is a small JSON document; an export of the largest import is well under this. */
+const MAX_REQUEST_BODY = 4 * 1024 * 1024;
+
+function checkTagNames(names: unknown[]): void {
+    if (names.length > MAX_TAGS) throw new HttpError(400, `${MAX_TAGS} tags is the most CI Deck keeps`);
+    if (names.some((name) => typeof name === 'string' && name.trim().length > MAX_TAG_NAME)) {
+        throw new HttpError(400, `A tag name can be at most ${MAX_TAG_NAME} characters`);
+    }
+}
 
 /** What a stage-wide control does, and to which of the stage's jobs. */
 export type StageAction = 'retry' | 'cancel' | 'play';
@@ -168,21 +180,11 @@ export function createServeOptions(deps: AppDeps) {
     const addFromEntry = async (entry: ExportedRepo, baseUrl: string) => {
         const reusableId = entry.projectId && (!entry.baseUrl || entry.baseUrl === baseUrl);
 
+        // GitLab names the project, so a file cannot pass one project's jobs off as another's.
+        const options = { ref: entry.ref, group: entry.group };
         const resolved = reusableId
-            ? {
-                name: entry.name,
-                projectId: entry.projectId!,
-                // Through the same normaliser the other branch resolves with, so a
-                // file cannot store an absolute URL as a project path — which is
-                // what a row's own links are then built from.
-                path: entry.path ? normalizeRepoInput(entry.path) || null : null,
-                ref: entry.ref,
-                group: entry.group,
-            }
-            : await resolveNewRepo(runtime.client, entry.path || entry.name, {
-                ref: entry.ref,
-                group: entry.group,
-            });
+            ? await resolveRepoById(runtime.client, entry.projectId!, options)
+            : await resolveNewRepo(runtime.client, entry.path || entry.name, options);
 
         const record = watchStore.addRepo({
             ...resolved,
@@ -205,6 +207,7 @@ export function createServeOptions(deps: AppDeps) {
         });
 
     return {
+        maxRequestBodySize: MAX_REQUEST_BODY,
         routes: {
             '/': route(deps, () => indexResponse()),
 
@@ -382,6 +385,7 @@ export function createServeOptions(deps: AppDeps) {
                     const body = await readJson<TagBody>(request);
                     const name = body.name?.trim();
                     if (!name) throw new HttpError(400, 'A tag needs a name');
+                    checkTagNames([name]);
                     if (watchStore.hasTag(baseUrl, name)) {
                         throw new HttpError(409, `${name} already exists`);
                     }
@@ -408,6 +412,7 @@ export function createServeOptions(deps: AppDeps) {
                     if (body.name !== undefined && !body.name.trim()) {
                         throw new HttpError(400, 'A tag needs a name');
                     }
+                    if (body.name !== undefined) checkTagNames([body.name]);
 
                     try {
                         const changed = watchStore.updateTag(baseUrl, from, {
@@ -469,6 +474,7 @@ export function createServeOptions(deps: AppDeps) {
                     if (!Array.isArray(body.tags)) {
                         throw new HttpError(400, 'tags must be an array of names');
                     }
+                    checkTagNames(body.tags);
 
                     const applied = watchStore.setRepoTags(baseUrl, repo.id, body.tags);
                     store.patchRepo(repo.id, { tags: applied });
@@ -704,7 +710,7 @@ export function createServeOptions(deps: AppDeps) {
                     const payload = await readJson<unknown>(request);
                     const entries = parseExportFile(payload);
                     if (entries.length === 0) throw new HttpError(400, 'No repos found in the file');
-                    // Each unknown entry costs a GitLab round trip, walked in order
+                    // Each new entry costs a GitLab round trip, walked in order
                     // while this request is held open. A file bigger than any real
                     // watch list is a mistake worth naming rather than sitting through.
                     if (entries.length > MAX_IMPORT_REPOS) {
@@ -713,10 +719,20 @@ export function createServeOptions(deps: AppDeps) {
                             `That file has ${entries.length} repos; ${MAX_IMPORT_REPOS} is the most CI Deck imports at once`,
                         );
                     }
+                    const tags = parseExportTags(payload);
+                    if (tags.length > MAX_TAGS) {
+                        throw new HttpError(
+                            400,
+                            `That file has ${tags.length} tags; ${MAX_TAGS} is the most CI Deck imports at once`,
+                        );
+                    }
+                    if (tags.some((tag) => tag.name.length > MAX_TAG_NAME)) {
+                        throw new HttpError(400, `A tag name in that file is longer than ${MAX_TAG_NAME} characters`);
+                    }
 
                     // Tags first, so an empty one in the file survives even when
                     // every repo carrying it was already on the board.
-                    for (const tag of parseExportTags(payload)) {
+                    for (const tag of tags) {
                         watchStore.mergeTag(baseUrl, tag.name, tag);
                     }
 
@@ -763,7 +779,7 @@ export function createServeOptions(deps: AppDeps) {
                         }
                         try {
                             const record = await addFromEntry({ ...entry, ref }, baseUrl);
-                            added.push(label(entry, record.ref));
+                            added.push(`${record.name} · ${record.ref}`);
                         } catch (error) {
                             skipped.push({ repo: label(entry, ref), reason: describeError(error) });
                         }

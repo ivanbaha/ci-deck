@@ -8,8 +8,25 @@ const request = (method: string, headers: Record<string, string> = {}) =>
     new Request(`${SELF}/api/repos/alpha/pipeline/retry`, { method, headers });
 
 describe('checkRequestOrigin', () => {
-    it('allows reads regardless of provenance', () => {
-        expect(checkRequestOrigin(request('GET', { origin: 'https://evil.example' }), LOOPBACK).ok).toBe(true);
+    it('lets another site link to the board itself', () => {
+        const page = new Request(`${SELF}/`, { headers: { 'sec-fetch-site': 'cross-site' } });
+        expect(checkRequestOrigin(page, LOOPBACK).ok).toBe(true);
+    });
+
+    it('blocks an API read made from another site', () => {
+        for (const site of ['cross-site', 'same-site']) {
+            const result = checkRequestOrigin(request('GET', { 'sec-fetch-site': site }), LOOPBACK);
+
+            expect(result.ok).toBe(false);
+            expect(result.reason).toContain(site);
+        }
+    });
+
+    it('allows API reads from our own page, the address bar and curl', () => {
+        const cases: Record<string, string>[] = [{ 'sec-fetch-site': 'same-origin' }, { 'sec-fetch-site': 'none' }, {}];
+        for (const headers of cases) {
+            expect(checkRequestOrigin(request('GET', headers), LOOPBACK).ok).toBe(true);
+        }
     });
 
     it('allows a write from our own page', () => {

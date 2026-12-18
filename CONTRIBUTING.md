@@ -10,7 +10,7 @@ bun install
 bun run start        # → http://127.0.0.1:8790
 ```
 
-You need [Bun](https://bun.sh) 1.4 or newer — the floor in `engines`, which CI holds the
+You need [Bun](https://bun.sh) 1.4.5 or newer — the floor in `engines`, which CI holds the
 code to — and a GitLab personal access token with the `api` scope. There is nothing else to
 install; Bun's own HTTP server, SQLite and bundler do all the work.
 
@@ -43,12 +43,17 @@ docker run --rm -p 127.0.0.1:8787:8787 -v ci-deck-dev:/data ci-deck
 ```
 
 Its build stage is pinned to `$BUILDPLATFORM`, so bundling `web/` is never emulated. The
-runtime stage runs exactly one command, and it is the whole reason the release job sets up
-QEMU: it patches Alpine, adds `su-exec` — which the entrypoint needs to drop privileges
-without forking — and then removes apk, taking OpenSSL out of the image with it. A package
-the runtime needs goes into that same command, ahead of the removal; nothing after it has an
-`apk` to call. Adding a second `RUN` there costs nothing extra now, but keep the first stage
-doing the work.
+`rootfs` stage is the whole reason the release job sets up QEMU: it runs `apk` for the
+target architecture to install the runtime's few packages into an empty directory, then
+adds Bun and the `bun` user beside them. The final stage starts `FROM scratch` with that
+directory and the board, so it has no shell and cannot have a `RUN`; a package the board
+needs goes into the `rootfs` stage's `apk add`. The entrypoint is `docker-entrypoint.ts`,
+which Bun runs as root: it hands over the data directory, drops to `bun`, and only then
+imports `src/cli.ts`.
+
+Both stages pin `oven/bun` by digest, so a new Bun reaches the image only through the
+Dependabot pull request that moves the pin. Docker caches that `RUN` like any other, so build
+with `--no-cache` when you want today's Alpine packages rather than your last build's.
 
 Assets are built automatically on first start and by `prepack`; `--rebuild` forces it. That
 flag is for working on `web/`: it writes into the package directory, which is fine in a
@@ -112,7 +117,7 @@ published `files`.
 
 Every push and pull request runs typecheck, tests and a bundle build on Linux, macOS and
 Windows — the credential store and data directory differ per platform. A separate job boots
-the server on Bun 1.4.0 to keep the floor in `engines` honest, and another packs the
+the server on Bun 1.4.5 to keep the floor in `engines` honest, and another packs the
 package and fails if the browser bundle is missing from the tarball.
 
 One more compiles the standalone executable and runs it from a directory with no checkout
@@ -122,14 +127,18 @@ content type it needs — under `nosniff`, a bundle served as the wrong type is 
 The last builds the container and runs it as the README says to: the board has to answer
 through a published port, a write addressed to `localhost` has to reach a handler while one
 addressed to a name nobody declared does not, the database has to land on the volume, the
-process must not be root, and `docker stop` has to end in exit code 0 rather than a SIGKILL
-ten seconds later.
+process must not be root, the image must not have a shell, and `docker stop` has to end in
+exit code 0 rather than a SIGKILL ten seconds later. Then it is scanned, and fails on any high or critical CVE that has a fix.
+
+Only a release rebuilds the published image, so a scheduled workflow scans it every week,
+on both architectures, and fails when a fix has landed since.
 
 ## Things worth knowing before you change them
 
 - **The server binds to loopback and has no authentication.** Anything that widens its
-  reach is a security change, not a feature. Writes are guarded twice: the `Host` header
-  must name this server, and cross-site `Origin` or `Sec-Fetch-Site` is refused.
+  reach is a security change, not a feature. Every request's `Host` header must name this
+  server. Writes, and API reads, must also come from the board's own page: a read can make
+  the board spend the token on GitLab. A cross-site `Origin` or `Sec-Fetch-Site` is refused.
 - **The token is never returned by the API** — only a mask, its source and where it is
   stored — and never appears in an export.
 - **Sweeps are serial on purpose.** One repo at a time, spaced apart, never overlapping.
@@ -172,6 +181,12 @@ does nothing.
    otherwise — then attaches the tarball, a standalone executable per platform and their
    `SHA256SUMS` to your release, and pushes the container image to Docker Hub and GHCR under
    the version, plus `latest` when the release is not a pre-release.
+
+The image is scanned on both architectures before anything is pushed, honouring a
+`.trivyignore` if the tagged commit has one, and a rehearsal runs the same scan — so
+rehearse before you tag. If it fails on a CVE Alpine has fixed but not yet built for one
+architecture, list that CVE in `.trivyignore` with an `exp:` date a few weeks out rather
+than holding the release; the gate takes it back on its own once the date passes.
 
 The executables are attested with build provenance, which is the same claim
 `npm publish --provenance` makes about the package: this workflow, at this commit, built

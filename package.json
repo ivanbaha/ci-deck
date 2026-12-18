@@ -1,6 +1,6 @@
 {
     "name": "ci-deck",
-    "version": "0.2.2",
+    "version": "0.2.3",
     "description": "Watch and control GitLab pipelines for many repos on one page",
     "author": "Ivan Baha",
     "license": "Apache-2.0",
@@ -21,7 +21,7 @@
         "#built/*": "./public/*"
     },
     "engines": {
-        "bun": ">=1.4.0"
+        "bun": ">=1.4.5"
     },
     "files": [
         "src",

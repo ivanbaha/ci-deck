@@ -1,5 +1,5 @@
 import { normaliseBaseUrl, validateToken } from '../config/env.ts';
-import { resolveCredentials, type EnvLayers, type ResolvedCredentials } from '../config/resolve.ts';
+import { resolveCredentials, type EnvLayers, type ResolvedCredentials, type ValueSource } from '../config/resolve.ts';
 import { Secrets } from '../config/secrets.ts';
 import { GitLabClient } from '../gitlab/client.ts';
 import { describeError, isAuthError } from '../gitlab/errors.ts';
@@ -25,6 +25,10 @@ export interface ConfigureResult {
 }
 
 export class ConfigureError extends Error { }
+
+function fromEnvironment(source: ValueSource | undefined): boolean {
+    return source === 'inline' || source === 'file';
+}
 
 interface Clients {
     sweep: GitLabClient;
@@ -101,8 +105,8 @@ export class Runtime {
         const resolved = this.resolved;
         const preferred = this.secrets.preferredProvider;
 
-        const baseUrlLocked = resolved?.baseUrl.source === 'inline' || resolved?.baseUrl.source === 'file';
-        const tokenLocked = resolved?.token.source === 'inline' || resolved?.token.source === 'file';
+        const baseUrlLocked = fromEnvironment(resolved?.baseUrl.source);
+        const tokenLocked = fromEnvironment(resolved?.token.source);
 
         return {
             complete: Boolean(resolved?.complete),
@@ -255,11 +259,12 @@ export class Runtime {
      *
      * Shared by everything that sends the token somewhere — saving it and merely
      * testing it — because the rule below is the one that must not drift between
-     * them: a stored token belongs to the host it was stored for. Verifying
-     * sends it to whatever URL arrives here, so re-pointing the board at another
-     * instance has to come with that instance's token rather than reusing this
-     * one — otherwise a single crafted request could post the PAT anywhere.
-     * Tokens from the environment are the operator's own choice.
+     * them: a token belongs to the host it is paired with. Verifying sends it to
+     * whatever URL arrives here, so re-pointing the board at another instance has
+     * to come with that instance's token rather than reusing this one — otherwise
+     * a single crafted request could post the PAT anywhere. A token from the
+     * environment cannot be replaced from here, so it cannot be re-pointed either:
+     * the next start would pair it with whatever host was saved.
      */
     private async credentialsToTry(
         input: { baseUrl?: string; token?: string },
@@ -274,11 +279,26 @@ export class Runtime {
         const token = input.token?.trim() ? validateToken(input.token) : resolved.token.value;
         if (!token) throw new ConfigureError('A personal access token is required');
 
+        // The UI never sends a value the environment dictates, and nothing else may.
+        if (fromEnvironment(resolved.baseUrl.source) && baseUrl !== resolved.baseUrl.value) {
+            throw new ConfigureError('The GitLab URL is set by GITLAB_BASE_URL in the environment.');
+        }
+        if (fromEnvironment(resolved.token.source) && token !== resolved.token.value) {
+            throw new ConfigureError('The token is set by GITLAB_PAT in the environment.');
+        }
+
         const previous = resolved.baseUrl.value;
-        if (previous && baseUrl !== previous && resolved.token.source === 'store' && !input.token?.trim()) {
-            throw new ConfigureError(
-                `The saved token is only ever sent to ${previous}. Enter the token for ${baseUrl} to switch.`,
-            );
+        if (previous && baseUrl !== previous) {
+            if (fromEnvironment(resolved.token.source)) {
+                throw new ConfigureError(
+                    `The token from the environment is only ever sent to ${previous}. Set GITLAB_BASE_URL beside it to use ${baseUrl}.`,
+                );
+            }
+            if (!input.token?.trim()) {
+                throw new ConfigureError(
+                    `The saved token is only ever sent to ${previous}. Enter the token for ${baseUrl} to switch.`,
+                );
+            }
         }
 
         return { resolved, baseUrl, token };
@@ -306,7 +326,7 @@ export class Runtime {
         const user = await this.verify(baseUrl, token);
 
         // Only persist what the environment is not already dictating.
-        const tokenFromEnv = resolved.token.source === 'inline' || resolved.token.source === 'file';
+        const tokenFromEnv = fromEnvironment(resolved.token.source);
         this.storageWarning = null;
 
         if (!tokenFromEnv) {

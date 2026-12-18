@@ -3,6 +3,9 @@ const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 /** Fetch metadata values that mean "this did not come from another site". */
 const SAFE_FETCH_SITES = new Set(['same-origin', 'same-site', 'none']);
 
+/** Only the board's own page or the address bar has reason to read the API. */
+const SAFE_API_READ_SITES = new Set(['same-origin', 'none']);
+
 /** The spellings of loopback a browser may be pointed at. */
 const LOOPBACK_NAMES = ['127.0.0.1', 'localhost', '[::1]'];
 
@@ -63,7 +66,8 @@ export function allowedOrigins(port: number, declared: readonly string[] = []): 
  *
  * Then provenance, on writes: a cross-site form post carries a foreign `Origin`,
  * and a cross-origin fetch with custom headers needs a CORS preflight this server
- * never answers.
+ * never answers. API reads are checked too: another site's page cannot read the
+ * answer, but it could still make the board spend the token on GitLab.
  *
  * Header-less clients such as curl are unaffected on purpose.
  */
@@ -75,9 +79,15 @@ export function checkRequestOrigin(request: Request, allowed: AllowedOrigins): G
         return { ok: false, reason: `host ${host} is not an address of this server` };
     }
 
-    if (!WRITE_METHODS.has(request.method)) return { ok: true };
-
     const site = request.headers.get('sec-fetch-site');
+
+    if (!WRITE_METHODS.has(request.method)) {
+        if (site && !SAFE_API_READ_SITES.has(site) && new URL(request.url).pathname.startsWith('/api/')) {
+            return { ok: false, reason: `cross-site request blocked (sec-fetch-site: ${site})` };
+        }
+        return { ok: true };
+    }
+
     if (site && !SAFE_FETCH_SITES.has(site)) {
         return { ok: false, reason: `cross-site request blocked (sec-fetch-site: ${site})` };
     }

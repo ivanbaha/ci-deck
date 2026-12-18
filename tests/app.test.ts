@@ -6,7 +6,7 @@ import type { Runtime } from '../src/core/runtime.ts';
 import { AppStore, repoViewFromRecord } from '../src/core/state.ts';
 import { DEFAULT_COLUMN_WIDTHS, type AppMeta, type Settings } from '../src/shared/types.ts';
 import type { Assets } from '../src/server/assets.ts';
-import { createServeOptions, MAX_IMPORT_REPOS } from '../src/server/app.ts';
+import { createServeOptions, MAX_IMPORT_REPOS, MAX_TAGS, MAX_TAG_NAME } from '../src/server/app.ts';
 import { allowedOrigins } from '../src/server/guard.ts';
 import { WatchStore } from '../src/store/watch-store.ts';
 
@@ -164,6 +164,28 @@ describe('GET /api/export', () => {
     });
 });
 
+const project = (id: number, path: string) => ({
+    id,
+    name: path.slice(path.lastIndexOf('/') + 1),
+    path_with_namespace: path,
+    web_url: `${HOST_A}${path}`,
+    default_branch: 'main',
+});
+
+/** What GitLab says each project id is. */
+const PROJECTS = new Map(
+    [project(1, 'group/alpha'), project(42, 'group/payments-api'), project(202, 'infra/prod-deploy')]
+        .map((entry) => [entry.id, entry]),
+);
+
+const gitlab: Partial<GitLabClient> = {
+    getProject: async (id) => {
+        const project = PROJECTS.get(Number(id));
+        if (!project) throw new GitLabRequestError(404, `GitLab 404 on projects/${id}`, 1);
+        return project;
+    },
+};
+
 describe('POST /api/import', () => {
     /**
      * A file decides what a row is called and where it links to. An absolute URL
@@ -171,7 +193,7 @@ describe('POST /api/import', () => {
      * attacker's link under a repo's own name on the board.
      */
     it('will not let a file point a row off the instance', async () => {
-        const { served, appStore, watchStore } = harness();
+        const { served, appStore, watchStore } = harness({ client: gitlab });
 
         const response = await served.routes['/api/import'].POST(
             jsonRequest('/api/import', 'POST', {
@@ -183,8 +205,48 @@ describe('POST /api/import', () => {
         expect(await bodyOf<{ added: string[] }>(response)).toMatchObject({ added: ['payments-api · main'] });
 
         const record = watchStore.findRepo(HOST_A, 'payments-api', 'main')!;
-        expect(record.path).toBe('payments-api');
-        expect(appStore.getRepo(record.id)?.webUrl).toBe(`${HOST_A}payments-api`);
+        expect(record.path).toBe('group/payments-api');
+        expect(appStore.getRepo(record.id)?.webUrl).toBe(`${HOST_A}group/payments-api`);
+    });
+
+    // Otherwise one project's manual jobs could be started under another's name.
+    it('names a row after the project its id belongs to, not after the file', async () => {
+        const { served, watchStore } = harness({ client: gitlab });
+
+        const response = await served.routes['/api/import'].POST(
+            jsonRequest('/api/import', 'POST', {
+                repos: [{ name: 'frontend', path: 'team/frontend', projectId: 202 }],
+            }),
+        );
+
+        expect(await bodyOf<{ added: string[] }>(response)).toMatchObject({ added: ['prod-deploy · main'] });
+        const [record] = watchStore.listReposFor(HOST_A);
+        expect(record).toMatchObject({ name: 'prod-deploy', path: 'infra/prod-deploy', projectId: 202 });
+    });
+
+    it('refuses more tags than any real board has', async () => {
+        const { served, watchStore } = harness({ client: gitlab });
+        const tags = Array.from({ length: MAX_TAGS + 1 }, (_, index) => `tag-${index}`);
+
+        const response = await served.routes['/api/import'].POST(
+            jsonRequest('/api/import', 'POST', { tags, repos: [{ name: 'alpha', projectId: 1 }] }),
+        );
+
+        expect(response.status).toBe(400);
+        expect(watchStore.listTags(HOST_A)).toHaveLength(0);
+    });
+
+    it('refuses a tag name longer than the limit', async () => {
+        const { served, watchStore } = harness({ client: gitlab });
+
+        const response = await served.routes['/api/import'].POST(
+            jsonRequest('/api/import', 'POST', {
+                repos: [{ name: 'alpha', projectId: 1, tags: ['x'.repeat(MAX_TAG_NAME + 1)] }],
+            }),
+        );
+
+        expect(response.status).toBe(400);
+        expect(watchStore.listReposFor(HOST_A)).toHaveLength(0);
     });
 
     /**
@@ -192,7 +254,7 @@ describe('POST /api/import', () => {
      * is two rows and not a duplicate. It used to be the primary key on its own.
      */
     it('takes the same repo once per branch', async () => {
-        const { served, watchStore } = harness();
+        const { served, watchStore } = harness({ client: gitlab });
 
         const response = await served.routes['/api/import'].POST(
             jsonRequest('/api/import', 'POST', {
@@ -211,7 +273,7 @@ describe('POST /api/import', () => {
     });
 
     it('applies the settings the file carries', async () => {
-        const { served, watchStore } = harness();
+        const { served, watchStore } = harness({ client: gitlab });
 
         const response = await served.routes['/api/import'].POST(
             jsonRequest('/api/import', 'POST', {
@@ -227,7 +289,7 @@ describe('POST /api/import', () => {
     });
 
     it('leaves the settings alone when the file says nothing about them', async () => {
-        const { served, watchStore } = harness();
+        const { served, watchStore } = harness({ client: gitlab });
 
         await served.routes['/api/import'].POST(
             jsonRequest('/api/import', 'POST', { repos: [{ name: 'alpha', projectId: 1, path: 'group/alpha' }] }),
@@ -464,6 +526,32 @@ describe('failures are attributed to whoever caused them', () => {
         );
 
         expect(response.status).toBe(400);
+    });
+});
+
+describe('tag names', () => {
+    it('are refused past the length limit when a tag is made', async () => {
+        const { served, watchStore } = harness();
+
+        const response = await served.routes['/api/tags'].POST(
+            jsonRequest('/api/tags', 'POST', { name: 'x'.repeat(MAX_TAG_NAME + 1) }),
+        );
+
+        expect(response.status).toBe(400);
+        expect(watchStore.listTags(HOST_A)).toHaveLength(0);
+    });
+
+    it('are refused past the count limit when a repo is tagged', async () => {
+        const { served, seed, watchStore } = harness();
+        const alpha = seed('alpha', 1);
+        const tags = Array.from({ length: MAX_TAGS + 1 }, (_, index) => `tag-${index}`);
+
+        const response = await served.routes['/api/repos/:id/tags'].PUT(
+            jsonRequest(`/api/repos/${alpha.id}/tags`, 'PUT', { tags }, { id: String(alpha.id) }),
+        );
+
+        expect(response.status).toBe(400);
+        expect(watchStore.listTags(HOST_A)).toHaveLength(0);
     });
 });
 

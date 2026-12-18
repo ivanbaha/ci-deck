@@ -92,6 +92,15 @@ export async function resolveNewRepo(
     return toNewRepo(await findProject(client, input), options.ref, options.group);
 }
 
+/** An id from a file is only trusted as an id: GitLab says what that project is called. */
+export async function resolveRepoById(
+    client: GitLabClient,
+    projectId: number,
+    options: { ref?: string; group?: string } = {},
+): Promise<NewRepo> {
+    return toNewRepo(await client.getProject(projectId), options.ref, options.group);
+}
+
 /**
  * What the add dialog needs to offer a branch: the project it found, and the
  * branches on it. Typing a name is enough to learn whether the repo exists at

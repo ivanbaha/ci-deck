@@ -25,6 +25,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -41,19 +43,19 @@ jobs:
       - name: Build the browser bundle
         run: bun run build:web
 
-  # Proves the floor in `engines.bun` is real: nothing here may need a Bun newer
-  # than it. The floor is not the oldest Bun the code happens to run on — it is
-  # the first release of the line Bun was still shipping fixes for when it was
-  # set, because a floor is a promise that everything above it is fit to run on.
+  # Holds the code to `engines.bun`. A floor promises everything above it is fit
+  # to run on, so it sits at Bun's last security fix to fetch or Bun.serve.
   minimum-bun:
     name: check (bun ${{ matrix.bun }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        bun: ['1.4.0']
+        bun: ['1.4.5']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -81,6 +83,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -130,6 +134,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
@@ -184,17 +190,27 @@ jobs:
           wrote evil.example:8787 403
 
       # PID 1, not `id -u`: the entrypoint starts as root to hand over the data
-      # directory and drops before exec'ing the server, so the server's own uid is
-      # the one that matters — and the one a bug here would quietly change.
+      # directory and drops before loading the server, so the server's own uids are
+      # the ones that matter — and the ones a bug here would quietly change. The
+      # image has no shell, so Bun does the reading.
       - name: Check the server is unprivileged and its state is on the volume
         run: |
           set -euo pipefail
-          uid="$(docker exec deck awk '/^Uid:/{print $2}' /proc/1/status)"
-          if [ "$uid" = "0" ]; then echo "::error::the server runs as root"; exit 1; fi
-          echo "  server runs as uid $uid"
+          uids="$(docker exec deck bun -e 'console.log(require("fs").readFileSync("/proc/1/status", "utf8").match(/^Uid:\s+(.*)$/m)[1].trim().split(/\s+/).join(" "))')"
+          for uid in $uids; do
+            if [ "$uid" = "0" ]; then echo "::error::the server keeps a root uid ($uids)"; exit 1; fi
+          done
+          echo "  server runs as uids $uids"
 
-          docker exec deck test -s /data/ci-deck.db
+          docker exec deck bun -e 'process.exit(require("fs").statSync("/data/ci-deck.db").size > 0 ? 0 : 1)'
           echo "  the database is on the volume"
+
+      - name: Check the image has no shell
+        run: |
+          if docker exec deck /bin/sh -c true > /dev/null 2>&1; then
+            echo "::error::the image has a shell again"; exit 1
+          fi
+          echo "  no shell"
 
       # `docker stop` sends SIGTERM. Exit code 137 would mean it ignored it and
       # was killed ten seconds later, taking a live SQLite handle with it.
@@ -218,9 +234,9 @@ jobs:
       # `ignore-unfixed` is the whole policy. A finding Alpine has not patched cannot
       # be patched from this side either, and failing on one would mean nobody can
       # merge until some upstream maintainer acts. What is left is the actionable
-      # kind: a fix exists, so `apk upgrade` in the Dockerfile should already have
-      # taken it, and this failing means it did not. Findings with no fix are in
-      # SECURITY.md instead of here.
+      # kind: a fix exists, so the Dockerfile's `apk add`, which fetches today's
+      # packages, should already have taken it, and this failing means it did not.
+      # Findings with no fix are in SECURITY.md instead of here.
       - name: Scan it for known vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -235,6 +251,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:

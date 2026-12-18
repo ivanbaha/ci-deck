@@ -28,6 +28,7 @@
         "src",
         "web",
         "tests",
-        "scripts"
+        "scripts",
+        "docker-entrypoint.ts"
     ]
 }

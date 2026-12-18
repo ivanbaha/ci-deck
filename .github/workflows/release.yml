@@ -38,6 +38,7 @@ jobs:
         with:
           # The release can point at any commit, so build exactly what it names.
           ref: ${{ github.event.release.tag_name || github.ref }}
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -152,6 +153,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.release.tag_name || github.ref }}
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -201,6 +203,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.release.tag_name || github.ref }}
+          persist-credentials: false
 
       # bun builds the bundle; the npm CLI publishes, because trusted publishing
       # and provenance are npm CLI features.
@@ -264,6 +267,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.release.tag_name || github.ref }}
+          persist-credentials: false
 
       # The runtime stage installs one package, so building the image for the
       # architecture this runner is not needs emulation. Everything else about the
@@ -318,27 +322,42 @@ jobs:
       # registry is signed in to: nothing can leak out of a job that has not
       # authenticated yet.
       #
-      # One architecture, loaded locally, because a multi-platform build cannot be
-      # loaded at all. Scanning one is enough: the base image pins the Alpine
-      # branch, so both architectures resolve the same package versions. BuildKit
-      # keeps the layers, so the real build below inherits this one's amd64 half
-      # instead of repeating it.
-      - name: Build one architecture to scan
+      # Each architecture is scanned, because Alpine builds them separately and one
+      # can trail the other by days. A multi-platform build cannot be loaded, so
+      # each is loaded alone; BuildKit keeps the layers for the real build below.
+      - name: Build amd64 to scan
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           platforms: linux/amd64
           load: true
-          tags: ci-deck:scan
+          tags: ci-deck:scan-amd64
 
       # See the same step in ci.yml for why `ignore-unfixed` is the whole policy:
       # an unpatched-upstream finding cannot be fixed from here, and blocking a
       # release over one would stop the security fixes too. Findings with no fix
       # are recorded in SECURITY.md.
-      - name: Scan it before anything is pushed
+      - name: Scan amd64 before anything is pushed
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ci-deck:scan
+          image-ref: ci-deck:scan-amd64
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Build arm64 to scan
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: linux/arm64
+          load: true
+          tags: ci-deck:scan-arm64
+
+      - name: Scan arm64 before anything is pushed
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ci-deck:scan-arm64
           scanners: vuln
           severity: CRITICAL,HIGH
           ignore-unfixed: true
@@ -360,9 +379,8 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # One build for both registries, so the two carry the same digest rather than
-      # two images that merely came from the same commit. Its amd64 half comes from
-      # the scan build's cache, so what ships is the layer that was scanned; this
-      # adds arm64 and pushes.
+      # two images that merely came from the same commit. Both halves come from the
+      # scan builds' cache, so what ships is what was scanned.
       - name: Build, and push when this is a release
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7

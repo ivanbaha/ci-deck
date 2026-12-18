@@ -24,7 +24,7 @@ any GitLab project URL.
 
 ## Requirements
 
-- Bun 1.4 or newer — and the newest you can, since Bun ships fixes for its latest release
+- Bun 1.4.5 or newer — and the newest you can, since Bun ships fixes for its latest release
   only. Nothing else. Or no Bun at all, if you take the standalone build or the container
   below.
 - A GitLab personal access token with the **`api`** scope. `read_api` is not enough,
@@ -139,9 +139,13 @@ the server answers to, and it is assigned when the container starts, so declarin
 `--origin` means starting twice to learn it.
 
 The server runs unprivileged wherever it runs. The container starts as root only long enough
-to give the data directory to that user, and drops before the server is even executed —
+to give the data directory to that user, and drops before any of the server is loaded —
 volumes arrive owned by root on some runtimes and by the image's user on others, and this
 way neither needs a flag from you.
+
+There is no shell in the image, nor anything else the board does not use: it holds Bun, the
+libraries Bun links, the CA bundle and the board. `docker exec <name> bun -e '…'` runs code
+inside it, and `docker cp` copies files in and out.
 
 Windows containers are a different thing entirely — they run the Windows kernel and need a
 Windows base image. This image is not one, and does not need to be: Docker Desktop on Windows
@@ -431,8 +435,10 @@ entry that names one already watched is the only kind of duplicate. A file that 
 nothing about a branch means the board's default one, which is what older files always
 meant.
 
-Exports record the instance each project ID came from. Importing a list from a different
-host re-resolves every repo by path instead of trusting IDs that would point elsewhere.
+Exports record the instance each project ID came from. On that instance the ID is looked up
+on GitLab, which supplies the repo's name and path, so a file decides which project a row
+watches but never what it is called. Importing a list from a different host re-resolves
+every repo by path instead of trusting IDs that would point elsewhere.
 
 Tags travel with the list, including ones nothing carries yet, and including what each one
 looks like. A row already on the board is not re-added, but the file's tags are merged onto
@@ -503,20 +509,24 @@ Read this before sharing the tool.
   address — which is what containers need — and says so loudly at startup, because there is
   no authentication: anything that can reach the port can retry and cancel pipelines as
   you can. Where you point it is your call; the default is the safe one.
-- **Cross-site writes are blocked.** Loopback binding does not stop a web page you have
-  open from posting to `127.0.0.1`, so `POST`/`PUT`/`PATCH`/`DELETE` are rejected when the
-  request carries a foreign `Origin` or a cross-site `Sec-Fetch-Site`. Header-less clients
-  such as `curl` still work.
+- **Cross-site requests are blocked.** Loopback binding does not stop a web page you have
+  open from sending requests to `127.0.0.1`, so `POST`/`PUT`/`PATCH`/`DELETE` are rejected
+  when the request carries a foreign `Origin` or a cross-site `Sec-Fetch-Site`. API reads
+  are refused from any page but the board's own: that page could not see the answer, but it
+  could still make the board spend your token on GitLab. Header-less clients such as `curl`
+  still work.
 - **Only names it was told about are answered.** A site whose DNS is rebound to `127.0.0.1`
   looks same-origin to the browser, which sends no `Origin` at all — so every request must
   also be addressed to a name this server answers to: `127.0.0.1`, `localhost` or `[::1]`
   on the right port, plus whatever `--bind` and `--origin` are named. Anything else is rejected
   before it reaches a handler, whatever the method. A rebound name never gets on that list,
   because names arrive by being declared, never by resolving here.
-- **The saved token only goes to the host it was saved for.** Changing the GitLab URL asks
-  for that instance's token instead of forwarding the stored one, so no single request can
-  make CI Deck present your PAT somewhere new. Testing a connection is held to the same
-  rule as saving one — it is the same check, so there is no way around it.
+- **A token only goes to the host it belongs to.** Changing the GitLab URL asks for that
+  instance's token instead of forwarding the stored one, so no single request can make CI
+  Deck present your PAT somewhere new. A token from the environment cannot be moved from
+  the UI at all: it goes to the `GITLAB_BASE_URL` set beside it, or else to the first URL
+  saved for it. Testing a connection is held to the same rule as saving one — it is the
+  same check, so there is no way around it.
 - **Manual jobs are gated.** Starting one is a deploy in many pipelines, so it asks for
   confirmation first. That can be turned off in Configuration; it is on by default, and
   the switch is deliberately not somewhere you meet by accident.

@@ -8,6 +8,66 @@ versions may still change behaviour.
 
 ## [Unreleased]
 
+## [0.2.3] — 2026-12-18
+
+Security release, for the image above all, with four smaller fixes to the board itself.
+
+### Security
+
+- **The image has no shell, no BusyBox and no package manager.** The published `0.2.2`
+  image had picked up four high-severity CVEs since it was built — three in BusyBox and one in
+  musl's `regcomp` — and three lesser ones in BusyBox. Rather than patch BusyBox again, the
+  image is now assembled from nothing: Bun, the three libraries it links, the CA bundle and
+  Alpine's release file, at the versions Alpine ships on the day of the build. Both
+  architectures scan clean at every severity, and six packages are left to need fixes,
+  down from thirteen. BusyBox only ever ran the entrypoint and the health check; the
+  entrypoint is now a few lines of TypeScript that hand the data directory over and drop to
+  `bun` before any of the board loads, and the health check runs Bun directly.
+- **The image and the standalone executables run Bun 1.4.5**, up from 1.4.2. Bun 1.4.3 fixed
+  how `fetch` verifies TLS certificates, including a hostname-matching flaw
+  (CVE-2026-48618), and `fetch` is how your token reaches GitLab. 1.4.5 is Bun's latest
+  security release.
+- **A token from the environment stays with its host, as a saved one already did.** Anything
+  that could reach the board's settings endpoint could name another GitLab URL and have
+  `GITLAB_PAT` sent there, straight away or on the next start. The board now refuses to pair
+  a token it did not save with a new host, and refuses to override what the environment sets.
+- **Another site can no longer make the board call GitLab.** Writes from other sites were
+  already refused, but reads were not: a page elsewhere could not see the answers, yet every
+  request it made still spent your token on GitLab and used up its rate limit. API reads from
+  other sites are now refused too. The board's own page, the address bar and `curl` are
+  unaffected.
+- **An imported file can no longer give one repo another's name.** Import trusted a file's
+  project id and its name and path side by side, so a crafted file could put one project's
+  pipelines — and its manual jobs — under another's name. The id is now looked up on GitLab,
+  which supplies the rest. Tag names are capped at 100 characters, a file or a repo at 500
+  tags, and a request at 4 MiB, so an oversized file is refused rather than holding the
+  server for a minute.
+- **A release scans both architectures before it pushes either.** It used to scan `amd64`
+  alone, on the reasoning that both resolve the same Alpine packages. They do not when
+  Alpine's builders for one fall behind, as ARM64's did this week. A fix Alpine has released
+  but not built for every architecture can go into `.trivyignore` with an expiry date, rather
+  than holding back the architecture that has it.
+- **The published image is scanned every week.** Only a release rebuilds it, so a fix Alpine
+  ships in between now fails a scheduled run instead of first turning up in your scanner.
+- **The base image is pinned by digest**, as the workflows already pin actions, and
+  Dependabot moves the pin.
+- **No workflow leaves its token in the checkout.** Nothing here pushes with git, so every
+  checkout now drops the credential rather than leaving it in `.git/config` for whatever runs
+  next in the job.
+
+### Changed
+
+- **`docker exec … sh` no longer works**, nor does a `RUN` in an image built `FROM` this one:
+  there is no shell to run them. `docker exec <name> bun -e '…'` runs code inside the
+  container, and `docker cp` moves files in and out. The entrypoint now hands over the
+  database `CI_DECK_DB` names, where it used to assume `ci-deck.db`.
+- **Bun 1.4.5 or newer is required**, up from 1.4.0: the TLS fixes above are in `fetch`,
+  which carries your token. `bun upgrade` moves an install across; the standalone executables
+  and the image bring their own Bun.
+- **Dependabot waits a week before proposing a release**, so a compromised one has time to be
+  caught first — security updates skip the wait — and now watches the dev dependencies as
+  well as the actions and the base image.
+
 ## [0.2.2] — 2026-09-21
 
 ### Fixed
@@ -319,7 +379,8 @@ Bootstrap pre-release, published under the `beta` tag. Functionally identical to
 it existed so that npm trusted publishing could be configured against a package that
 already exists. See the `0.1.0` entry for what it contains.
 
-[Unreleased]: https://github.com/ivanbaha/ci-deck/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/ivanbaha/ci-deck/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/ivanbaha/ci-deck/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/ivanbaha/ci-deck/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ivanbaha/ci-deck/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ivanbaha/ci-deck/compare/v0.1.0...v0.2.0

@@ -1,30 +1,39 @@
 version: 2
 
-# CI Deck has no runtime dependencies, so nothing here watches the package. What
-# it watches is the two things a release is made out of: the actions that check
-# and publish it, and the image it is published as.
+# A week's cooldown gives a compromised release time to be caught; security updates skip it.
 updates:
-  # Both workflows pin every action to a commit, which is what keeps a repointed
-  # tag from reaching any job — and pinned means nothing updates unless something
-  # updates it. That is this. The group moves both files in one pull request, so
-  # CI never checks a build with an action the release would not use.
+  # One group, so CI and the release never run different actions.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ['*']
     commit-message:
       prefix: 'ci'
 
-  # The Dockerfile upgrades Alpine's packages at build time, so those patch
-  # themselves. Bun does not: it is a binary baked into the base image, not an apk
-  # package, so the only way off a stale one is to move the tag. Both stages name
-  # the same image and land in one pull request.
+  # Bun lives in the base image, so it only moves when this moves the digest.
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: 'build'
+
+  # Dev tooling only; nothing that ships depends on it.
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      dev:
+        patterns: ['*']
     commit-message:
       prefix: 'build'
