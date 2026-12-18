@@ -52,7 +52,7 @@
         "test": "bun test"
     },
     "devDependencies": {
-        "@types/bun": "1.4.2",
+        "@types/bun": "1.4.5",
         "typescript": "7.0.2"
     }
 }
