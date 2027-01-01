@@ -3,7 +3,7 @@
 # Both stages pin the base by digest, as the workflows pin actions; Dependabot moves them.
 
 # The output is architecture-independent, so this stage always runs natively.
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS build
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS build
 
 WORKDIR /app
 COPY package.json ./
@@ -14,7 +14,7 @@ COPY web/ web/
 RUN bun run build:web
 
 # An empty root gets only what Bun needs, at today's Alpine fixes; alpine-release lets scanners see them.
-FROM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS rootfs
+FROM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS rootfs
 
 RUN mkdir -p /rootfs/etc/apk \
     && cp -r /etc/apk/keys /etc/apk/repositories /rootfs/etc/apk/ \
